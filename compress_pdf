@@ -1,0 +1,94 @@
+#!/bin/zsh
+
+# ============================================================
+# PDF 批量压缩脚本（使用 Ghostscript）
+# 用法: script <输入文件列表/通配符模式> <质量档位>
+# 示例:
+#   ./compress_pdf.sh "*.pdf" medium
+#   ./compress_pdf.sh "file1.pdf file2.pdf" high
+# ============================================================
+
+INPUT_SPEC="$1"
+QUALITY="$2"
+
+# --- 检查参数 ---
+if [ -z "$INPUT_SPEC" ] || [ -z "$QUALITY" ]; then
+    echo "用法: $0 <输入文件列表/通配符> <质量档位 (low|medium|high)>"
+    exit 1
+fi
+
+# --- 安全地获取文件列表 ---
+# 如果输入包含通配符（* 或 ?），则使用 find + -print0 查找文件
+if [[ "$INPUT_SPEC" == *[\*\?]* ]]; then
+    # -print0 用 null 分隔文件名，避免空格/换行/特殊字符问题
+    INPUT_FILES=()
+    while IFS= read -r -d '' file; do
+        INPUT_FILES+=("$file")
+    done < <(find . -maxdepth 1 -type f -name "$INPUT_SPEC" -print0 2>/dev/null)
+else
+    # 非通配符：按空格分割（注意：文件名不能含空格，否则会有问题）
+    # 安全的方式仍是期望用户以换行或 null 分隔，此处保持原设计，但给出警告
+    # 若需支持空格文件名，请改用其他方式
+    INPUT_FILES=(${=INPUT_SPEC})
+fi
+
+# 检查是否找到了文件
+if [ ${#INPUT_FILES[@]} -eq 0 ]; then
+    echo "错误: 未找到任何 PDF 文件进行处理。"
+    exit 1
+fi
+
+# --- 设置 Ghostscript 质量参数 ---
+case "$QUALITY" in
+    low)    SETTING="/screen" ;;
+    medium) SETTING="/ebook" ;;
+    high)   SETTING="/printer" ;;
+    *)
+        echo "警告: 未知档位 '$QUALITY'，使用默认 /ebook"
+        SETTING="/ebook"
+        ;;
+esac
+
+echo "--- 开始批量压缩 ---"
+echo "目标档位设置: $QUALITY (PDFSetting: $SETTING)"
+echo "数量: ${#INPUT_FILES[@]} 个文件"
+echo "----------------------"
+
+# --- 遍历所有文件 ---
+for INPUT_FILE in "${INPUT_FILES[@]}"; do
+    # 检查文件是否存在且为普通文件（如果是符号链接，-f 会检测目标）
+    if [ -e "$INPUT_FILE" ] && [ -f "$INPUT_FILE" ]; then
+        # 提取目录、基本名（去掉 .pdf）
+        DIRNAME=$(dirname "$INPUT_FILE")
+        BASENAME=$(basename "$INPUT_FILE" .pdf)
+        OUTPUT_FILE="${DIRNAME}/${BASENAME}_compressed.pdf"
+
+        echo "正在处理文件: $INPUT_FILE ..."
+
+        # 调用 Ghostscript 进行压缩
+        gs -sDEVICE=pdfwrite \
+           -dPDFSETTINGS="$SETTING" \
+           -dNOPAUSE -dBATCH -dQUIET \
+           -sOutputFile="$OUTPUT_FILE" \
+           "$INPUT_FILE"
+        GS_EXIT=$?
+
+        if [ $GS_EXIT -eq 0 ]; then
+            # 计算压缩前后大小（MB）
+            orig_size=$(du -sk "$INPUT_FILE" | awk '{printf "%.2f", $1/1024}')
+            new_size=$(du -sk "$OUTPUT_FILE" | awk '{printf "%.2f", $1/1024}')
+
+            echo "✅ 成功压缩到: $OUTPUT_FILE"
+            echo "   原大小: ${orig_size} MB, 压缩后: ${new_size} MB"
+        else
+            echo "❌ 错误: 压缩 $INPUT_FILE 失败 (Ghostscript 退出码: $GS_EXIT)"
+        fi
+    elif [ -e "$INPUT_FILE" ] && [ -L "$INPUT_FILE" ]; then
+        echo "跳过符号链接: $INPUT_FILE"
+    else
+        echo "警告: 文件不存在或不可访问: $INPUT_FILE"
+    fi
+    echo "=============================================="
+done
+
+echo "--- 所有任务完成 ---"
